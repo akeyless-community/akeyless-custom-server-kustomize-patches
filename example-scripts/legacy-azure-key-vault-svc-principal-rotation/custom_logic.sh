@@ -17,24 +17,36 @@ function run_rotate() {
     PAYLOAD_VALUE=$(echo "$PAYLOAD" | jq -r .payload)
     
     # Extracting required fields from PAYLOAD_VALUE
-    ACCESS_ID=$(echo "$PAYLOAD_VALUE" | jq -r .access_id)
-    K8S_AUTH_CONFIG_NAME=$(echo "$PAYLOAD_VALUE" | jq -r .k8s_auth_config_name)
-    GATEWAY_URL=$(echo "$PAYLOAD_VALUE" | jq -r .gateway_url)
-    ROTATED_SECRET_1_PATH=$(echo "$PAYLOAD_VALUE" | jq -r .rotated_secret_1_path)
-    ROTATED_SECRET_2_PATH=$(echo "$PAYLOAD_VALUE" | jq -r .rotated_secret_2_path)
-    AZURE_KEY_VAULT_SECRET_ID=$(echo "$PAYLOAD_VALUE" | jq -r .azure_key_vault_secret_id)
-    USC_PATH=$(echo "$PAYLOAD_VALUE" | jq -r .usc_path)
+    ACCESS_ID=$(printf '%s' "$PAYLOAD_VALUE" | jq -r .access_id)
+    K8S_AUTH_CONFIG_NAME=$(printf '%s' "$PAYLOAD_VALUE" | jq -r .k8s_auth_config_name)
+    # Prefer trusted AKEYLESS_GATEWAY_URL from the pod environment over payload input
+    GATEWAY_URL="${AKEYLESS_GATEWAY_URL:-$(printf '%s' "$PAYLOAD_VALUE" | jq -r '.gateway_url // empty')}"
+    if [[ ! "$GATEWAY_URL" =~ ^https://[A-Za-z0-9._-]+(:[0-9]+)?(/.*)?$ ]]; then
+        echo "ERROR: gateway_url must be a valid https:// URL" >&2
+        return 1
+    fi
+    if [[ -n "${ALLOWED_GATEWAY_HOSTS:-}" ]]; then
+        GW_HOST=$(printf '%s' "$GATEWAY_URL" | sed -E 's|^https://([^/:]+).*|\1|')
+        if [[ ",${ALLOWED_GATEWAY_HOSTS}," != *",${GW_HOST},"* ]]; then
+            echo "ERROR: gateway host is not in ALLOWED_GATEWAY_HOSTS" >&2
+            return 1
+        fi
+    fi
+    ROTATED_SECRET_1_PATH=$(printf '%s' "$PAYLOAD_VALUE" | jq -r .rotated_secret_1_path)
+    ROTATED_SECRET_2_PATH=$(printf '%s' "$PAYLOAD_VALUE" | jq -r .rotated_secret_2_path)
+    AZURE_KEY_VAULT_SECRET_ID=$(printf '%s' "$PAYLOAD_VALUE" | jq -r .azure_key_vault_secret_id)
+    USC_PATH=$(printf '%s' "$PAYLOAD_VALUE" | jq -r .usc_path)
     
     # Authenticate with Akeyless CLI
     AUTH_RESPONSE=$(akeyless auth --access-id "$ACCESS_ID" --access-type k8s --k8s-auth-config-name "$K8S_AUTH_CONFIG_NAME" --gateway-url "$GATEWAY_URL" --json 2>/dev/null)
-    TOKEN=$(echo $AUTH_RESPONSE | jq -r '.token')
+    TOKEN=$(printf '%s' "$AUTH_RESPONSE" | jq -r '.token')
     
     # Describe rotated secrets
     ROTATED_SECRET_1=$(akeyless describe-item -n "$ROTATED_SECRET_1_PATH" --token "$TOKEN" --json 2>/dev/null)
     ROTATED_SECRET_2=$(akeyless describe-item -n "$ROTATED_SECRET_2_PATH" --token "$TOKEN" --json 2>/dev/null)
     
-    LAST_ROTATION_1=$(echo $ROTATED_SECRET_1 | jq -r '.last_rotation_date')
-    LAST_ROTATION_2=$(echo $ROTATED_SECRET_2 | jq -r '.last_rotation_date')
+    LAST_ROTATION_1=$(printf '%s' "$ROTATED_SECRET_1" | jq -r '.last_rotation_date')
+    LAST_ROTATION_2=$(printf '%s' "$ROTATED_SECRET_2" | jq -r '.last_rotation_date')
     
     # Convert dates to epoch for comparison
     EPOCH_ROTATION_1=$(date -d "$LAST_ROTATION_1" +"%s")
@@ -42,7 +54,7 @@ function run_rotate() {
     CURRENT_TIME=$(date -u +"%s")
     
     # Determine the oldest secret
-    if [ $EPOCH_ROTATION_1 -lt $EPOCH_ROTATION_2 ]; then
+    if [ "$EPOCH_ROTATION_1" -lt "$EPOCH_ROTATION_2" ]; then
         OLDEST_SECRET_PATH="$ROTATED_SECRET_1_PATH"
         ACTIVE_SECRET_PATH="$ROTATED_SECRET_2_PATH"
         OLDEST_ROTATION=$EPOCH_ROTATION_1
